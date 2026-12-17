@@ -119,12 +119,26 @@ def test_download_into_fresh_dir_succeeds_while_an_old_exe_is_locked(tmp_path):
 
 # ------------------------------------------------- the REAL helper, a real PowerShell, on Windows
 
-@pytest.mark.skipif(sys.platform != "win32", reason="the updater swaps exes with a PowerShell helper (Windows)")
-def test_the_real_helper_replaces_both_exes_and_relaunches_them(tmp_path, monkeypatch):
-    """Found live on 1.3.1 -> 1.3.2: the helper was launched DETACHED_PROCESS, PowerShell never ran
-    the script, and the update silently did nothing. This runs the actual helper: no mocks between
-    `apply_update` and the exes landing in the install folder."""
+WINDOWS_ONLY = pytest.mark.skipif(sys.platform != "win32", reason="the updater swaps exes with a PowerShell helper (Windows)")
+
+
+def _free_port() -> int:
+    import socket
+
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+def _run_real_helper(tmp_path, monkeypatch, *, hub_listening=True, lock_hub_target=False):
+    """Runs the actual helper (real PowerShell, `-Headless`: no window) through `apply_update`
+    against a throw-away install folder; "listening" is a socket opened by the test on a free port.
+    Returns (log text, result dict | None, install dir, release dir)."""
+    import contextlib
+    import ctypes
+    import json
     import shutil
+    import socket
     import time
 
     from mcp_hub import self_update
@@ -133,13 +147,12 @@ def test_the_real_helper_replaces_both_exes_and_relaunches_them(tmp_path, monkey
     whoami = Path(os.environ["SystemRoot"]) / "System32" / "whoami.exe"  # a harmless real exe
     new_dir = tmp_path / "release"
     new_dir.mkdir()
+    install = tmp_path / "install"
+    install.mkdir()
     for name in (self_update.HUB_EXE_NAME, self_update.GUI_EXE_NAME):
         shutil.copy2(whoami, new_dir / name)
         with open(new_dir / name, "ab") as f:
             f.write(b"NEWVERSION")  # trailing bytes: a different file that still runs
-    install = tmp_path / "install"
-    install.mkdir()
-    for name in (self_update.HUB_EXE_NAME, self_update.GUI_EXE_NAME):
         (install / name).write_bytes(b"OLD")
 
     monkeypatch.setattr(self_update, "download_asset",
@@ -149,14 +162,106 @@ def test_the_real_helper_replaces_both_exes_and_relaunches_them(tmp_path, monkey
         self_update.HUB_EXE_NAME: str(new_dir / self_update.HUB_EXE_NAME),
         self_update.GUI_EXE_NAME: str(new_dir / self_update.GUI_EXE_NAME)})
     work = tmp_path / "work"
-    self_update.apply_update(info, hub_pid=0, work_dir=work,
-                             hub_exe=install / self_update.HUB_EXE_NAME, gui_exe=install / self_update.GUI_EXE_NAME)
-
-    log = work / "apply_update.log"
-    deadline = time.time() + 30
-    while time.time() < deadline and not (log.exists() and "started gui" in log.read_text(encoding="utf-8")):
-        time.sleep(0.2)
+    result_file = tmp_path / "last_update.json"
+    handle = None
+    with contextlib.ExitStack() as stack:
+        if hub_listening:
+            server = stack.enter_context(socket.socket())
+            server.bind(("127.0.0.1", 0))
+            server.listen(5)
+            port = server.getsockname()[1]
+        else:
+            port = _free_port()
+        if lock_hub_target:  # the "antivirus holds the old exe" case: open without sharing
+            k32 = ctypes.windll.kernel32
+            k32.CreateFileW.restype = ctypes.c_void_p
+            handle = k32.CreateFileW(str(install / self_update.HUB_EXE_NAME), 0x80000000, 0, None, 3, 0, None)
+            assert handle not in (None, ctypes.c_void_p(-1).value)
+        try:
+            self_update.apply_update(
+                info, hub_pid=0, work_dir=work, hub_exe=install / self_update.HUB_EXE_NAME,
+                gui_exe=install / self_update.GUI_EXE_NAME, hub_port=port, result_path=result_file,
+                hub_wait_seconds=1, headless=True)
+            log = work / "apply_update.log"
+            deadline = time.time() + 60
+            while time.time() < deadline and not (log.exists() and "started gui" in log.read_text(encoding="utf-8")):
+                time.sleep(0.2)
+        finally:
+            if handle is not None:
+                ctypes.windll.kernel32.CloseHandle(ctypes.c_void_p(handle))
     text = log.read_text(encoding="utf-8") if log.exists() else "(the helper never wrote its log)"
+    result = json.loads(result_file.read_text(encoding="utf-8")) if result_file.exists() else None
+    return text, result, install, new_dir
+
+
+@WINDOWS_ONLY
+def test_the_real_helper_replaces_both_exes_and_relaunches_them(tmp_path, monkeypatch):
+    """Found live on 1.3.1 -> 1.3.2: the helper was launched DETACHED_PROCESS, PowerShell never ran
+    the script, and the update silently did nothing. This runs the actual helper: no mocks between
+    `apply_update` and the exes landing in the install folder."""
+    from mcp_hub import self_update
+
+    text, result, install, new_dir = _run_real_helper(tmp_path, monkeypatch)
     assert "replace: hub=True gui=True" in text and "started hub" in text and "started gui" in text, text
+    assert "hub listening: True" in text, text
     for name in (self_update.HUB_EXE_NAME, self_update.GUI_EXE_NAME):
         assert (install / name).read_bytes() == (new_dir / name).read_bytes()
+    assert result == {"ok": True, "version": "9.9.9", "replaced": True, "hubUp": True, "log": result["log"]}
+
+
+@WINDOWS_ONLY
+def test_the_real_helper_reports_a_hub_that_never_listens(tmp_path, monkeypatch):
+    """A started process is not a working hub (1.3.3 -> 1.4.0: the hub was gone and nothing said so)."""
+    text, result, install, new_dir = _run_real_helper(tmp_path, monkeypatch, hub_listening=False)
+    assert text.count("started hub") == 2, text  # one retry
+    assert "hub listening: False" in text and "FAILED" in text, text
+    assert result["ok"] is False and result["replaced"] is True and result["hubUp"] is False
+
+
+@WINDOWS_ONLY
+def test_the_real_helper_reports_locked_exes_and_still_restarts_the_old_ones(tmp_path, monkeypatch):
+    text, result, install, new_dir = _run_real_helper(tmp_path, monkeypatch, lock_hub_target=True)
+    assert "replace: hub=False" in text, text
+    # it still tries to bring the old hub and the GUI back (this test's exclusive lock even stops the
+    # old exe from starting, a real antivirus scan usually does not)
+    assert ("started hub" in text or "FAILED to start hub" in text) and "started gui" in text, text
+    assert "NON riuscito" in text, text
+    assert result["ok"] is False and result["replaced"] is False
+
+
+def test_explain_update_names_every_step():
+    from mcp_hub import self_update
+
+    text = self_update.explain_update("1.4.1")
+    for needle in ("1.4.1", "Scarico", "perdono la connessione", "finestra di avanzamento", "si riapre da solo",
+                   "Non devi fare nulla"):
+        assert needle in text
+
+
+def test_consume_update_result_reads_once_and_deletes(tmp_path):
+    from mcp_hub import self_update
+
+    path = tmp_path / "last_update.json"
+    path.write_text('{"ok": true, "version": "1.4.1"}', encoding="utf-8-sig")  # PowerShell may add a BOM
+    assert self_update.consume_update_result(path) == {"ok": True, "version": "1.4.1"}
+    assert not path.exists()
+    assert self_update.consume_update_result(path) is None
+
+
+@pytest.mark.parametrize("content", ["not json", "[1, 2]", ""])
+def test_consume_update_result_ignores_garbage(tmp_path, content):
+    from mcp_hub import self_update
+
+    path = tmp_path / "last_update.json"
+    path.write_text(content, encoding="utf-8")
+    assert self_update.consume_update_result(path) is None
+    assert not path.exists()  # a broken file must not be re-read at every start
+
+
+def test_helper_script_has_the_new_parameters_and_five_steps():
+    from mcp_hub import self_update
+
+    script = self_update._HELPER_SCRIPT
+    for needle in ("$Version", "$HubPort", "$ResultPath", "$HubWaitSeconds", "[switch]$Headless",
+                   "Show-Step 1", "Show-Step 2", "Show-Step 3", "Show-Step 4", "Show-Step 5"):
+        assert needle in script

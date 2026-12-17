@@ -50,28 +50,99 @@ param(
     [string]$NewHubExe,
     [string]$NewGuiExe,
     [string]$TargetHubExe,
-    [string]$TargetGuiExe
+    [string]$TargetGuiExe,
+    [string]$Version = "",
+    [int]$HubPort = 37450,
+    [string]$ResultPath = "",
+    [int]$HubWaitSeconds = 20,
+    [switch]$Headless
 )
 
-# Logged to a fixed path next to the downloaded exes (not stdout/stderr --
-# this process is fully detached and hidden, nothing would ever see them)
-# so a failed update leaves a trace instead of the previous silent "nothing
-# happens" -- found live with zero diagnostic information to go on.
+# Logged to a fixed path next to the downloaded exes so a failed update leaves a trace.
+# The progress window (below) is only for the person watching; the log is the record.
 $logPath = Join-Path (Split-Path -Parent $NewHubExe) "apply_update.log"
 function Log($msg) {
     "$(Get-Date -Format o)  $msg" | Out-File -FilePath $logPath -Append -Encoding utf8
 }
 
-Log "start: HubPid=$HubPid GuiPid=$GuiPid"
+$script:ui = $null
 
+# Sleeps while keeping the progress window alive (a plain Start-Sleep would freeze it).
+function Pump([int]$ms) {
+    $end = (Get-Date).AddMilliseconds($ms)
+    do {
+        if ($script:ui) { try { [System.Windows.Forms.Application]::DoEvents() } catch {} }
+        Start-Sleep -Milliseconds 50
+    } while ((Get-Date) -lt $end)
+}
+
+function Show-Step([int]$n, [string]$text) {
+    Log "step ${n}/5: $text"
+    if ($script:ui) {
+        try {
+            $script:ui.Step.Text = "Passo $n di 5"
+            $script:ui.Action.Text = $text
+            $script:ui.Form.Refresh()
+        } catch {}
+        Pump 50
+    }
+}
+
+Log "start: HubPid=$HubPid GuiPid=$GuiPid Version=$Version HubPort=$HubPort"
+
+if (-not $Headless) {
+    try {
+        Add-Type -AssemblyName System.Windows.Forms
+        Add-Type -AssemblyName System.Drawing
+        [System.Windows.Forms.Application]::EnableVisualStyles()
+        $form = New-Object System.Windows.Forms.Form
+        $form.Text = "mcp-hub - aggiornamento"
+        $form.StartPosition = "CenterScreen"
+        $form.ClientSize = New-Object System.Drawing.Size(520, 245)
+        $form.FormBorderStyle = "FixedDialog"
+        $form.ControlBox = $false
+        $form.MaximizeBox = $false
+        $form.MinimizeBox = $false
+        $form.TopMost = $true
+
+        function New-Label($x, $y, $w, $h, $text, $size, $bold) {
+            $l = New-Object System.Windows.Forms.Label
+            $l.Location = New-Object System.Drawing.Point($x, $y)
+            $l.Size = New-Object System.Drawing.Size($w, $h)
+            $l.Text = $text
+            $style = if ($bold) { [System.Drawing.FontStyle]::Bold } else { [System.Drawing.FontStyle]::Regular }
+            $l.Font = New-Object System.Drawing.Font("Segoe UI", $size, $style)
+            return $l
+        }
+        $title = New-Label 16 14 488 26 "Aggiornamento di mcp-hub alla versione $Version" 11 $true
+        $step = New-Label 16 46 488 20 "Preparazione..." 9 $false
+        $action = New-Label 16 68 488 66 "" 10 $false
+        $bar = New-Object System.Windows.Forms.ProgressBar
+        $bar.Location = New-Object System.Drawing.Point(16, 138)
+        $bar.Size = New-Object System.Drawing.Size(488, 18)
+        $bar.Style = "Marquee"
+        $note = New-Label 16 164 488 36 "Non chiudere questa finestra: hub e GUI si riaprono da soli tra qualche secondo. I client collegati (Claude Code...) perdono la connessione per un attimo e poi si riagganciano." 9 $false
+        $form.Controls.AddRange(@($title, $step, $action, $bar, $note))
+        $form.Show()
+        $script:ui = [pscustomobject]@{ Form = $form; Step = $step; Action = $action; Bar = $bar; Note = $note }
+        Pump 100
+    } catch {
+        Log "progress window not available: $_"
+        $script:ui = $null
+    }
+}
+
+# 1. both programs must exit first: their exe files are locked while they run
+Show-Step 1 "Attendo che la GUI e l'hub si chiudano (fino a 30 secondi)..."
 foreach ($p in @($HubPid, $GuiPid)) {
     if ($p -gt 0) {
-        try { Wait-Process -Id $p -Timeout 30 -ErrorAction SilentlyContinue } catch {}
+        $deadline = (Get-Date).AddSeconds(30)
+        while ((Get-Process -Id $p -ErrorAction SilentlyContinue) -and ((Get-Date) -lt $deadline)) { Pump 200 }
     }
 }
 Log "both processes exited (or timed out waiting)"
 
-# The old exes may stay locked for a moment after their process exits
+# 2. The old exes may stay locked for a moment after their process exits
 # (antivirus scan, handle release lag) -- retry instead of failing outright.
 function Replace-WithRetry($source, $target) {
     for ($i = 0; $i -lt 10; $i++) {
@@ -79,29 +150,150 @@ function Replace-WithRetry($source, $target) {
             Copy-Item -Path $source -Destination $target -Force
             return $true
         } catch {
-            Start-Sleep -Milliseconds 500
+            Pump 500
         }
     }
     return $false
 }
 
+Show-Step 2 "Sostituisco i file di mcp-hub con la nuova versione..."
 $hubReplaced = Replace-WithRetry -source $NewHubExe -target $TargetHubExe
 $guiReplaced = Replace-WithRetry -source $NewGuiExe -target $TargetGuiExe
+$replaced = [bool]($hubReplaced -and $guiReplaced)
 Log "replace: hub=$hubReplaced gui=$guiReplaced"
 
-try {
-    Start-Process -FilePath $TargetHubExe -ArgumentList "serve"
-    Log "started hub"
-} catch {
-    Log "FAILED to start hub: $_"
+# 3. start the hub and check it really listens (a started process is not a working hub)
+function Test-Port([int]$port) {
+    $c = New-Object System.Net.Sockets.TcpClient
+    try {
+        $iar = $c.BeginConnect("127.0.0.1", $port, $null, $null)
+        if ($iar.AsyncWaitHandle.WaitOne(400) -and $c.Connected) { return $true }
+    } catch {
+    } finally {
+        $c.Close()
+    }
+    return $false
 }
+
+function Wait-Hub([int]$seconds) {
+    $deadline = (Get-Date).AddSeconds($seconds)
+    while ((Get-Date) -lt $deadline) {
+        if (Test-Port $HubPort) { return $true }
+        Pump 500
+    }
+    return $false
+}
+
+Show-Step 3 "Riavvio l'hub e controllo che risponda (fino a $HubWaitSeconds secondi)..."
+$hubUp = $false
+for ($attempt = 1; ($attempt -le 2) -and (-not $hubUp); $attempt++) {
+    try {
+        Start-Process -FilePath $TargetHubExe -ArgumentList "serve"
+        Log "started hub (attempt $attempt)"
+    } catch {
+        Log "FAILED to start hub: $_"
+    }
+    $hubUp = Wait-Hub $HubWaitSeconds
+    if (-not $hubUp) { Log "hub not listening on port $HubPort after attempt $attempt" }
+}
+Log "hub listening: $hubUp"
+$ok = [bool]($replaced -and $hubUp)
+
+# The outcome goes to a file BEFORE the GUI starts: the GUI reads it at startup
+# and tells the user what happened.
+if ($ResultPath) {
+    try {
+        $json = @{ ok = $ok; version = $Version; replaced = $replaced; hubUp = $hubUp; log = $logPath } | ConvertTo-Json -Compress
+        [System.IO.File]::WriteAllText($ResultPath, $json, (New-Object System.Text.UTF8Encoding($false)))
+    } catch {
+        Log "could not write result file: $_"
+    }
+}
+
+# 4. reopen the window
+Show-Step 4 "Riapro la finestra di mcp-hub..."
 try {
     Start-Process -FilePath $TargetGuiExe
     Log "started gui"
 } catch {
     Log "FAILED to start gui: $_"
 }
+
+# 5. tell the person how it went
+if ($ok) {
+    Show-Step 5 "Fatto: mcp-hub $Version e' in funzione. Questa finestra si chiude da sola."
+    if ($script:ui) {
+        try { $script:ui.Bar.Style = "Continuous"; $script:ui.Bar.Value = 100 } catch {}
+        Pump 4000
+        try { $script:ui.Form.Close() } catch {}
+    }
+} else {
+    if (-not $replaced) {
+        $problem = "Non sono riuscito a sostituire i file (un antivirus o un altro programma li tiene aperti). Ho riavviato la versione precedente. Chiudi tutto e riprova da 'Cerca aggiornamenti', oppure scarica gli exe dalla pagina Releases di mcp-hub."
+    } else {
+        $problem = "L'hub non risponde sulla porta $HubPort. Apri un terminale ed esegui: `"$TargetHubExe`" serve  e leggi l'errore."
+    }
+    Show-Step 5 "Aggiornamento NON riuscito."
+    Log "FAILED: $problem"
+    if ($script:ui) {
+        try {
+            $script:ui.Bar.Style = "Continuous"
+            $script:ui.Bar.Value = 0
+            $script:ui.Action.Text = $problem
+            $script:ui.Note.Text = "Dettagli nel log: $logPath"
+            $script:ui.Form.ControlBox = $true
+            $btn = New-Object System.Windows.Forms.Button
+            $btn.Text = "Chiudi"
+            $btn.Location = New-Object System.Drawing.Point(414, 206)
+            $btn.Add_Click({ $script:ui.Form.Close() })
+            $script:ui.Form.Controls.Add($btn)
+            $btn.BringToFront()
+        } catch {}
+        while ($script:ui.Form.Visible) { Pump 200 }
+    }
+}
 """
+
+UPDATE_RESULT_NAME = "last_update.json"
+
+
+def explain_update(version: str) -> str:
+    """What "Installa e riavvia" is about to do, in plain words (shown before the click)."""
+    return (
+        f"Cosa succede installando {version}:\n"
+        "1. Scarico i nuovi file (pochi secondi).\n"
+        "2. mcp-hub e l'hub si chiudono: i client collegati (Claude Code...) perdono la "
+        "connessione per qualche secondo.\n"
+        "3. Compare una finestra di avanzamento: sostituisce i file e riavvia l'hub, "
+        "controllando che risponda. Non chiuderla.\n"
+        "4. mcp-hub si riapre da solo e ti dice la versione installata; la finestra di "
+        "avanzamento si chiude. Se qualcosa va storto resta aperta e spiega cosa fare.\n\n"
+        "Non devi fare nulla."
+    )
+
+
+def update_result_path() -> Path:
+    from mcp_hub.paths import data_dir
+
+    return data_dir() / UPDATE_RESULT_NAME
+
+
+def consume_update_result(path: Path | None = None) -> dict | None:
+    """The outcome the update helper left for this start (read once, then deleted).
+    None when there is none or it is unreadable."""
+    import json
+
+    path = path or update_result_path()
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return None
+    finally:
+        try:
+            path.unlink()
+        except OSError:
+            pass
+    return data if isinstance(data, dict) else None
 
 
 def is_frozen() -> bool:
@@ -235,6 +427,10 @@ def apply_update(
     work_dir: Path,
     hub_exe: Path | None = None,
     gui_exe: Path | None = None,
+    hub_port: int = 37450,
+    result_path: Path | None = None,
+    hub_wait_seconds: int = 20,
+    headless: bool = False,
 ) -> None:
     """Downloads the new exes, then hands off to a detached PowerShell
     helper that waits for this process and the hub process to exit, does
@@ -255,10 +451,12 @@ def apply_update(
     download_asset(info.assets[GUI_EXE_NAME], new_gui)
 
     script_path = work_dir / "apply_update.ps1"
-    script_path.write_text(_HELPER_SCRIPT, encoding="utf-8")
+    # With a BOM: Windows PowerShell 5.1 reads a BOM-less file as ANSI and garbles the accents.
+    script_path.write_text(_HELPER_SCRIPT, encoding="utf-8-sig")
 
+    extra = ["-Headless"] if headless else []  # tests: no progress window
     launch_detached([
-        "powershell", "-NoProfile", "-WindowStyle", "Hidden",
+        "powershell", "-NoProfile", "-STA", "-WindowStyle", "Hidden",
         "-File", str(script_path),
         "-HubPid", str(hub_pid),
         "-GuiPid", str(_current_pid()),
@@ -266,6 +464,11 @@ def apply_update(
         "-NewGuiExe", str(new_gui),
         "-TargetHubExe", str(hub_exe),
         "-TargetGuiExe", str(gui_exe),
+        "-Version", info.version,
+        "-HubPort", str(hub_port),
+        "-ResultPath", str(result_path or update_result_path()),
+        "-HubWaitSeconds", str(hub_wait_seconds),
+        *extra,
     ], flags=_HELPER_FLAGS)
 
 

@@ -171,10 +171,11 @@ class _ActionWorker(QThread):
 class _InstallUpdateWorker(QThread):
     finished_ok = Signal(bool, str)  # (success, error message)
 
-    def __init__(self, info: UpdateInfo, hub_pid: int, parent=None):
+    def __init__(self, info: UpdateInfo, hub_pid: int, parent=None, hub_port: int = 37450):
         super().__init__(parent)
         self._info = info
         self._hub_pid = hub_pid
+        self._hub_port = hub_port
 
     def run(self) -> None:
         import os
@@ -191,7 +192,7 @@ class _InstallUpdateWorker(QThread):
                 self.finished_ok.emit(True, "")
                 return
             work_dir = self_update.fresh_staging_dir(staging, self._info.version)
-            self_update.apply_update(self._info, self._hub_pid, work_dir)
+            self_update.apply_update(self._info, self._hub_pid, work_dir, hub_port=self._hub_port)
             self.finished_ok.emit(True, "")
         except Exception as exc:
             self.finished_ok.emit(False, str(exc))
@@ -347,6 +348,7 @@ class MainWindow(QMainWindow):
 
         self._init_tray()
         self._reload_groups()
+        QTimer.singleShot(1500, self._report_last_update)
 
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.refresh)
@@ -427,6 +429,31 @@ class MainWindow(QMainWindow):
         else:
             super().closeEvent(event)
 
+    def _report_last_update(self) -> None:
+        """Right after an update the helper leaves its outcome in last_update.json: say whether
+        it worked (R5). Nothing is shown when there was no update."""
+        from PySide6.QtWidgets import QMessageBox
+
+        from mcp_hub import self_update
+        result = self_update.consume_update_result()
+        if not result:
+            return
+        version = result.get("version") or "?"
+        if result.get("ok"):
+            text = f"Aggiornato alla versione {version}."
+            self.update_status.setText(text)
+            if self.tray_icon.isVisible():
+                self.tray_icon.showMessage("mcp-hub", text, QSystemTrayIcon.MessageIcon.Information, 8000)
+            return
+        problem = ("non sono riuscito a sostituire i file" if not result.get("replaced")
+                   else "l'hub non risponde dopo il riavvio")
+        QMessageBox.warning(
+            self, "Aggiornamento non riuscito",
+            f"L'aggiornamento a {version} non e' andato a buon fine: {problem}.\n\n"
+            f"Dettagli nel log: {result.get('log', '(non disponibile)')}\n\n"
+            "Se l'hub non e' attivo, aprilo con:  mcp-hub.exe serve  e controlla l'errore. "
+            "Puoi riprovare da \"Cerca aggiornamenti\".")
+
     def _check_for_updates(self) -> None:
         # Reads config.json directly rather than through the hub API: this
         # must still work when the hub is unreachable (arguably the most
@@ -504,9 +531,8 @@ class MainWindow(QMainWindow):
         box.setIcon(QMessageBox.Icon.Question)
         box.setWindowTitle("Aggiornamento disponibile")
         box.setText(f"E' disponibile mcp-hub {info.version}. Vuoi installarlo adesso?")
-        box.setInformativeText(
-            "L'hub viene riavviato: le sessioni dei client collegati perdono la "
-            "connessione per qualche secondo, poi tornano operative.")
+        from mcp_hub import self_update
+        box.setInformativeText(self_update.explain_update(info.version))
         install = box.addButton("Installa e riavvia", QMessageBox.ButtonRole.AcceptRole)
         later = box.addButton("Più tardi", QMessageBox.ButtonRole.RejectRole)
         skip = box.addButton("Salta questa versione", QMessageBox.ButtonRole.DestructiveRole)
@@ -523,12 +549,10 @@ class MainWindow(QMainWindow):
         from PySide6.QtWidgets import QMessageBox
         if self._pending_update is None:
             return
+        from mcp_hub import self_update
         confirm = QMessageBox.question(
             self, "Installa aggiornamento",
-            f"Scarica e installa {self._pending_update.version}.\n\n"
-            "L'hub verrà riavviato: le sessioni Claude Code che lo usano ora "
-            "perderanno la connessione per qualche secondo, poi tornano "
-            "operative con la nuova versione.\n\nContinuare?",
+            f"{self_update.explain_update(self._pending_update.version)}\n\nContinuare?",
         )
         if confirm != QMessageBox.StandardButton.Yes:
             return
@@ -546,13 +570,28 @@ class MainWindow(QMainWindow):
 
         self.install_update_btn.setEnabled(False)
         self.install_update_btn.setText("Download in corso...")
-        self._install_thread = _InstallUpdateWorker(self._pending_update, hub_pid, self)
+        self.update_status.setText(
+            f"Scarico mcp-hub {self._pending_update.version}... poi la GUI si chiude e compare una finestra "
+            "di avanzamento: non chiuderla, mcp-hub si riapre da solo.")
+        self._install_thread = _InstallUpdateWorker(
+            self._pending_update, hub_pid, self, hub_port=self._hub_port_for_update())
         self._install_thread.finished_ok.connect(self._on_install_result)
         self._install_thread.start()
 
+    def _hub_port_for_update(self) -> int:
+        try:
+            from mcp_hub.config import load_config
+            return int(load_config().hub.port)
+        except Exception:
+            return 37450
+
     def _on_install_result(self, success: bool, error: str) -> None:
         from PySide6.QtWidgets import QMessageBox
+        if success:
+            self.update_status.setText(
+                "Download completato: ora mi chiudo. Segui la finestra di avanzamento, mcp-hub si riapre da solo.")
         if not success:
+            self.update_status.setText("")
             QMessageBox.warning(self, "Installa aggiornamento", f"Aggiornamento fallito: {error}")
             self.install_update_btn.setEnabled(True)
             self.install_update_btn.setText("Installa e riavvia")

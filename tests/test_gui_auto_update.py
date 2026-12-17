@@ -168,3 +168,58 @@ def test_the_button_runs_the_check_off_the_gui_thread_and_reports(window, qapp, 
             break
         time.sleep(0.01)
     assert window.check_update_btn.isEnabled() and "aggiornato" in window.update_status.text()
+
+
+# ------------------------------------------------------------ update feedback (update-feedback spec)
+
+def test_the_offer_explains_what_will_happen(window, monkeypatch):
+    seen = {}
+
+    def fake_exec(self):
+        seen["info"] = self.informativeText()
+
+    monkeypatch.setattr(QMessageBox, "exec", fake_exec)
+    monkeypatch.setattr(QMessageBox, "clickedButton",
+                        lambda self: next(b for b in self.buttons() if b.text() == "Più tardi"))
+    _found(window)
+    assert "finestra di avanzamento" in seen["info"] and "perdono la connessione" in seen["info"]
+    assert "Non devi fare nulla" in seen["info"]
+
+
+def test_the_manual_install_dialog_explains_too(window, monkeypatch):
+    seen = {}
+    monkeypatch.setattr(QMessageBox, "question", lambda parent, title, text, *a, **k: seen.setdefault("text", text) and QMessageBox.StandardButton.No)
+    window._pending_update = UpdateInfo("9.9.9", "http://x/rel", False, dict(ASSETS))
+    window._install_update()
+    assert "finestra di avanzamento" in seen["text"] and seen["text"].rstrip().endswith("Continuare?")
+
+
+def test_a_successful_update_is_reported_at_start(window, monkeypatch):
+    warned = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda *a, **k: warned.append(a))
+    monkeypatch.setattr(self_update, "consume_update_result",
+                        lambda path=None: {"ok": True, "version": "9.9.9", "replaced": True, "hubUp": True})
+    window._report_last_update()
+    assert "Aggiornato alla versione 9.9.9" in window.update_status.text()
+    assert warned == []
+
+
+def test_a_failed_update_is_explained_with_the_log_path(window, monkeypatch):
+    warned = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda parent, title, text, *a, **k: warned.append(text))
+    monkeypatch.setattr(self_update, "consume_update_result",
+                        lambda path=None: {"ok": False, "version": "9.9.9", "replaced": True, "hubUp": False,
+                                           "log": r"C:\x\apply_update.log"})
+    window._report_last_update()
+    assert len(warned) == 1
+    assert "l'hub non risponde" in warned[0] and r"C:\x\apply_update.log" in warned[0]
+    assert "mcp-hub.exe serve" in warned[0]
+
+
+def test_no_update_result_means_no_message(window, monkeypatch):
+    warned = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda *a, **k: warned.append(a))
+    monkeypatch.setattr(self_update, "consume_update_result", lambda path=None: None)
+    window.update_status.setText("")
+    window._report_last_update()
+    assert warned == [] and window.update_status.text() == ""
