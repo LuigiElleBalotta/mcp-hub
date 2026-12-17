@@ -4,6 +4,7 @@ import argparse
 import asyncio
 import os
 import sys
+import time
 from pathlib import Path
 
 import uvicorn
@@ -62,9 +63,35 @@ async def _watch_shutdown(event: asyncio.Event, server: uvicorn.Server) -> None:
     server.should_exit = True
 
 
+def wait_for_port(host: str, port: int, seconds: float = 30.0, interval: float = 0.5,
+                  sleep=time.sleep, clock=time.monotonic) -> bool:
+    """True once (host, port) can be bound. A hub that was just stopped (an update, "Esci") can still hold
+    the port for a while; a new hub that exits at the first "address already in use" leaves nobody
+    listening. Waits up to `seconds`, then lets the normal bind error happen."""
+    import socket
+
+    deadline = clock() + seconds
+    announced = False
+    while True:
+        probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            probe.bind((host, port))
+            return True
+        except OSError:
+            if clock() >= deadline:
+                return False
+            if not announced:
+                print(f"port {port} is in use (a hub that is still closing?): waiting up to {seconds:.0f} s", flush=True)
+                announced = True
+            sleep(interval)
+        finally:
+            probe.close()
+
+
 def cmd_serve(args: argparse.Namespace) -> None:
-    print(f"mcp-hub v{mcp_hub.__version__}")
+    print(f"mcp-hub v{mcp_hub.__version__}", flush=True)
     config = load_config()
+    wait_for_port(config.hub.host, config.hub.port)
     localhost_names = {"127.0.0.1", "localhost"}
     if config.hub.host not in localhost_names and not config.hub.authToken:
         sys.exit(

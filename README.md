@@ -551,6 +551,10 @@ the first time.
   It asks once per version per run, re-checks every 6 hours, and never installs without an answer.
   The **Cerca aggiornamenti** button (bottom, next to the version) checks right away, even with
   the automatic check off, and says whether you are up to date or the check failed.
+  If the hub does not come back after an update (or when the GUI cannot start it), the output of the
+  hub it launches goes to `%LOCALAPPDATA%\mcp-hub\hub.log` and the update helper writes
+  `update-staging\<version>\apply_update.log` (with the hub's last output lines); the GUI banner says where to
+  look. Starting the hub by hand is `mcp-hub.exe serve`.
 - **Update banner**: if a newer version is published on GitHub Releases
   (and `hub.checkForUpdates` is true), a banner appears with a link to
   download it.

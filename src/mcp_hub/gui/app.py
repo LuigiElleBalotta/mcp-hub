@@ -30,7 +30,7 @@ from mcp_hub.gui.main_window import MainWindow
 _SINGLETON_KEY = "mcp-hub-gui-singleton-lock"
 
 
-def _launch_hub() -> None:
+def _launch_hub() -> str | None:
     """Starts the hub detached, the same way a user running the exe for the
     first time would otherwise have to remember to do themselves (README's
     "Installing the exe" step 4). Best-effort: if this fails, the GUI still
@@ -41,9 +41,11 @@ def _launch_hub() -> None:
     from mcp_hub import self_update
 
     try:
-        self_update.launch_detached(self_update.hub_command())
-    except (OSError, subprocess.SubprocessError):
-        pass
+        self_update.launch_detached(
+            self_update.hub_command(), env=self_update.clean_child_env(), log_path=self_update.hub_log_path())
+    except (OSError, subprocess.SubprocessError) as exc:
+        return str(exc)  # shown by the window; never raised: the GUI opens anyway
+    return None
 
 
 def main() -> None:

@@ -484,6 +484,10 @@ a cui instradare la prima volta.
   e per avvio, ricontrolla ogni 6 ore e non installa mai senza risposta.
   Il pulsante **Cerca aggiornamenti** (in basso, accanto alla versione) controlla subito,
   anche con il controllo automatico spento, e dice se sei aggiornato o se il controllo è fallito.
+  Se l'hub non torna dopo un aggiornamento (o la GUI non riesce ad avviarlo), l'output dell'hub che
+  lancia finisce in `%LOCALAPPDATA%\mcp-hub\hub.log` e l'helper di aggiornamento scrive
+  `update-staging\<versione>\apply_update.log` (con le ultime righe dell'hub); il banner della GUI dice dove
+  guardare. L'avvio a mano e' `mcp-hub.exe serve`.
 - **Installa e riavvia** (mostrato solo eseguendo l'`.exe` compilato, non
   `python -m mcp_hub.gui`, e solo quando la release ha entrambi gli asset
   exe): un click scarica `mcp-hub.exe`/`mcp-hub-gui.exe` per la nuova

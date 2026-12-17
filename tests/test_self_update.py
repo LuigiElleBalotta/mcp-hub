@@ -130,7 +130,7 @@ def _free_port() -> int:
         return sock.getsockname()[1]
 
 
-def _run_real_helper(tmp_path, monkeypatch, *, hub_listening=True, lock_hub_target=False):
+def _run_real_helper(tmp_path, monkeypatch, *, hub_listening=True, lock_hub_target=False, hub_source=None):
     """Runs the actual helper (real PowerShell, `-Headless`: no window) through `apply_update`
     against a throw-away install folder; "listening" is a socket opened by the test on a free port.
     Returns (log text, result dict | None, install dir, release dir)."""
@@ -150,7 +150,7 @@ def _run_real_helper(tmp_path, monkeypatch, *, hub_listening=True, lock_hub_targ
     install = tmp_path / "install"
     install.mkdir()
     for name in (self_update.HUB_EXE_NAME, self_update.GUI_EXE_NAME):
-        shutil.copy2(whoami, new_dir / name)
+        shutil.copy2(hub_source if (hub_source and name == self_update.HUB_EXE_NAME) else whoami, new_dir / name)
         with open(new_dir / name, "ab") as f:
             f.write(b"NEWVERSION")  # trailing bytes: a different file that still runs
         (install / name).write_bytes(b"OLD")
@@ -265,3 +265,44 @@ def test_helper_script_has_the_new_parameters_and_five_steps():
     for needle in ("$Version", "$HubPort", "$ResultPath", "$HubWaitSeconds", "[switch]$Headless",
                    "Show-Step 1", "Show-Step 2", "Show-Step 3", "Show-Step 4", "Show-Step 5"):
         assert needle in script
+
+
+# ------------------------------------------------------------ hub-start-diagnostics
+
+def test_clean_child_env_drops_pyinstaller_variables_and_asks_for_a_reset():
+    env = self_update.clean_child_env({"PATH": "x", "_PYI_APPLICATION_HOME_DIR": "C:/gone", "_MEIPASS2": "y", "_pyi_x": "z"})
+    assert env == {"PATH": "x", "PYINSTALLER_RESET_ENVIRONMENT": "1"}
+
+
+def test_launch_detached_sends_the_child_output_to_the_log(tmp_path):
+    log = tmp_path / "hub.log"
+    proc = self_update.launch_detached(
+        [sys.executable, "-c", "import sys; print('out-line'); print('err-line', file=sys.stderr)"], log_path=log)
+    proc.wait(20)
+    text = log.read_text(encoding="utf-8", errors="replace")
+    assert "out-line" in text and "err-line" in text and "start:" in text
+
+
+def test_the_log_is_emptied_when_it_grows_too_big(tmp_path, monkeypatch):
+    monkeypatch.setattr(self_update, "HUB_LOG_MAX_BYTES", 10)
+    log = tmp_path / "hub.log"
+    log.write_bytes(b"x" * 500)
+    self_update.launch_detached([sys.executable, "-c", "print('new')"], log_path=log).wait(20)
+    assert "xxxxx" not in log.read_text(encoding="utf-8", errors="replace")
+
+
+def test_the_helper_starts_the_hub_clean_hidden_and_reports_its_output():
+    script = self_update._HELPER_SCRIPT
+    assert "PYINSTALLER_RESET_ENVIRONMENT" in script and '_PYI*' in script
+    assert "-WindowStyle Hidden" in script and "-RedirectStandardError" in script
+    assert "Errore dell'hub" in script
+
+
+def test_helper_log_carries_what_the_hub_printed_when_it_never_listens(tmp_path, monkeypatch):
+    """The stand-in hub (cmd.exe) prints one line and exits: that line must reach the log, because
+    a real hub that dies at start prints its error exactly the same way."""
+    cmd = Path(os.environ["SystemRoot"]) / "System32" / "cmd.exe"  # `cmd.exe serve` prints its banner and exits (no stdin)
+    log, result, install, release = _run_real_helper(tmp_path, monkeypatch, hub_listening=False, hub_source=cmd)
+    assert result and not result["ok"]
+    assert "hub output (hub_start_1.out.log)" in log and "Microsoft Corporation" in log
+    assert "Errore dell'hub" in log

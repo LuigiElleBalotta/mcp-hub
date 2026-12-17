@@ -209,6 +209,8 @@ class MainWindow(QMainWindow):
 
         self._ever_connected = False
         self._last_hub_launch_attempt = 0.0
+        self._first_hub_launch: float | None = None
+        self._hub_launch_error: str | None = None
         self._status_worker: _StatusWorker | None = None
 
         self._action_workers: list[_ActionWorker] = []
@@ -652,9 +654,7 @@ class MainWindow(QMainWindow):
             # successful status yet; otherwise keep showing the last known
             # state instead of flashing it empty every failed 2s tick, and
             # surface a banner so the user knows why nothing is updating.
-            self.connection_banner.setText(
-                "Hub non raggiungibile — nuovo tentativo automatico in corso..."
-            )
+            self.connection_banner.setText(self._hub_banner_text())
             self.connection_banner.setVisible(True)
             self.rizzo_panel.on_hub_status(None, reachable=False)
             if not self._ever_connected:
@@ -761,6 +761,20 @@ class MainWindow(QMainWindow):
         elif selected is None:
             self.detail_pane.clear()
 
+    def _hub_banner_text(self) -> str:
+        """What the banner says while the hub is down. After a launch that did not bring it up within
+        15 s it says where to look, instead of staying mute."""
+        import time
+
+        from mcp_hub import self_update
+        text = "Hub non raggiungibile — nuovo tentativo automatico in corso..."
+        if self._hub_launch_error:
+            return f"{text} L'avvio automatico dell'hub e' fallito: {self._hub_launch_error}"
+        if self._first_hub_launch is not None and time.monotonic() - self._first_hub_launch > 15:
+            return (f"{text} L'hub non parte: guarda l'errore in {self_update.hub_log_path()} "
+                    f"oppure avvialo a mano con  mcp-hub.exe serve")
+        return text
+
     def _maybe_launch_hub(self) -> None:
         """Best-effort attempt to start the hub ourselves when it's never
         answered at all in this GUI session -- covers every case past the
@@ -778,8 +792,10 @@ class MainWindow(QMainWindow):
         if now - self._last_hub_launch_attempt < 10:
             return
         self._last_hub_launch_attempt = now
+        if self._first_hub_launch is None:
+            self._first_hub_launch = now
         from mcp_hub.gui.app import _launch_hub
-        _launch_hub()
+        self._hub_launch_error = _launch_hub()
 
     def _start(self, name: str) -> None:
         self._run_action(self.client.start, name)
