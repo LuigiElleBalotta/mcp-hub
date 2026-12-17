@@ -234,9 +234,22 @@ def cmd_apply(args: argparse.Namespace) -> None:
         print(f"Closed {count} process(es).")
 
 
+def _robust_output() -> None:
+    """A Windows console or pipe is often cp1252: printing a diff with a character it cannot
+    encode (a block, a dash) must not crash the command. Replace instead of raising."""
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is not None:
+            try:
+                reconfigure(errors="replace")
+            except (OSError, ValueError):
+                pass
+
+
 def main() -> None:
     from mcp_hub.paths import augment_path
 
+    _robust_output()
     augment_path()
     parser = argparse.ArgumentParser(prog="mcp_hub")
     parser.add_argument("--version", action="version", version=f"mcp-hub {mcp_hub.__version__}")
