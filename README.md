@@ -471,6 +471,8 @@ preview, `freefall-windows.exe`).
     after its time limit, and the key is read from the credential store at call time. It refuses to
     run until the disclosure is accepted, Freefall is installed and a key is saved.
   The first Freefall task can end with `exit_code` 0 and still be "unverified"; read `output`.
+  An hub that already had the option on before `freefall-run` existed adds it by itself at the next start
+  (you still need *Sync clients* once, then restart Claude Code).
 - **Storage / API.** Settings (without the key) live under the `freefall` key of `config.json`;
   `GET/PUT /api/freefall`. Details in `.sdd/specs/freefall-tab/`.
 

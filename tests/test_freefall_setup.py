@@ -190,3 +190,23 @@ def test_mcp_server_config_uses_a_secret_reference_not_the_key():
     ref = cfg.env["OPENAI_COMPATIBLE_API_KEY"]
     assert secrets.parse_ref(ref) == ("freefall", "OPENAI_COMPATIBLE_API_KEY")
     assert cfg.env["FREEFALL_PROVIDER"].startswith("openai-compatible:")
+
+
+# ------------------------------------------------ freefall-run migration (hub start)
+
+def test_a_config_with_the_option_on_but_no_wrapper_gets_it_at_start():
+    from mcp_hub.config import Config, HubConfig
+    config = Config(hub=HubConfig(), servers={})
+    config.freefall.mcpRegistered = True
+    assert fs.ensure_run_server(config) is True
+    assert config.servers["freefall-run"].args[-1] == "freefall-mcp"
+    assert fs.ensure_run_server(config) is False, "second time: nothing to do"
+
+
+def test_no_wrapper_is_added_when_the_option_is_off_or_a_user_already_has_one():
+    from mcp_hub.config import Config, HubConfig, ServerConfig
+    off = Config(hub=HubConfig(), servers={})
+    assert fs.ensure_run_server(off) is False and "freefall-run" not in off.servers
+    custom = Config(hub=HubConfig(), servers={"freefall-run": ServerConfig(enabled=True, command="mine", args=[])})
+    custom.freefall.mcpRegistered = True
+    assert fs.ensure_run_server(custom) is False and custom.servers["freefall-run"].command == "mine"

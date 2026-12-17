@@ -286,6 +286,17 @@ def run_server_config() -> ServerConfig:
     return ServerConfig(enabled=True, command=sys.executable, args=args, concurrency="exclusive")
 
 
+def ensure_run_server(config) -> bool:
+    """Migration: `freefall-run` arrived after `freefall`. A config that already has the Freefall MCP option on
+    (mcpRegistered) but no `freefall-run` gets it at hub start, instead of waiting for a save of the tab.
+    True when the config changed (the caller saves it)."""
+    from mcp_hub.config import FREEFALL_RUN_MCP_NAME
+    if not config.freefall.mcpRegistered or FREEFALL_RUN_MCP_NAME in config.servers:
+        return False
+    config.servers[FREEFALL_RUN_MCP_NAME] = run_server_config()
+    return True
+
+
 # --------------------------------------------------------------------------
 # panel state
 # --------------------------------------------------------------------------
