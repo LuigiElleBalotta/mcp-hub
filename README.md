@@ -428,6 +428,20 @@ The **Freefall** tab (next to *Rizzo Flow / Jev*) configures and launches
 OpenAI-compatible gateway such as OmniRoute. Windows only for now (it drives the Freefall Windows
 preview, `freefall-windows.exe`).
 
+**Setup (once):**
+
+1. Install Freefall yourself: download the Windows MSI from
+   [Freefall's releases](https://github.com/walidboulanouar/freefall/releases) and run it (it is not
+   signed yet). mcp-hub does not install it; without it the tab says "Freefall non trovato" and
+   *Avvia* stays disabled. Default folder: `C:\Program Files\Freefall` (`installDir` in the settings).
+2. Open the **Freefall** tab, paste the gateway API key and press *Salva chiave*.
+3. Check the gateway URL and the models (or pick a preset), press *Testa connessione*: the status
+   must turn to "Pronto".
+4. Tick the acknowledgement, press *Salva impostazioni*, type a task and press *Avvia* (the first
+   runs should stay in `dry-run`).
+5. To let Claude Code use it: tick *Esponi Freefall a Claude Code*, then press *Sync clients* in the
+   *Server* tab (or `mcp-hub apply --client claude --only freefall`) and restart Claude Code.
+
 - **Gateway and key.** The gateway URL (https, or http on localhost) and the models for the
   *planner* (acts) and the *decider* (quick judgments, e.g. a cheap model) come from the gateway's
   `/models`. One-click presets: *Economico* (haiku/haiku), *Standard* (sonnet/haiku, default),
