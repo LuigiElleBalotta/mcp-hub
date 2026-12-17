@@ -149,7 +149,12 @@ jobs:
 
   publish:
     needs: [check-tag, build-windows, build-macos]
-    if: needs.check-tag.outputs.kind == 'release' || needs.check-tag.outputs.kind == 'beta'
+    # Windows is the primary platform: publish as soon as it built, even when a macOS
+    # build failed or never got a runner (those files are then simply not attached).
+    # !cancelled() still honours a manual cancel of the whole run.
+    if: >-
+      !cancelled() && needs.build-windows.result == 'success' &&
+      (needs.check-tag.outputs.kind == 'release' || needs.check-tag.outputs.kind == 'beta')
     runs-on: ubuntu-latest
     env:
       # Optional: a token that can dispatch workflows on the Homebrew tap. Without it
@@ -177,7 +182,8 @@ jobs:
             artifacts/mcp-hub-gui-macos-x86_64.zip
 
       - name: Tell the Homebrew tap about the new release
-        if: env.TAP_TOKEN != '' && needs.check-tag.outputs.kind == 'release'
+        # Only when every macOS build made it: the tap needs the macOS assets.
+        if: env.TAP_TOKEN != '' && needs.check-tag.outputs.kind == 'release' && needs.build-macos.result == 'success'
         continue-on-error: true
         run: |
           curl -fsS -X POST \
