@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import sys
 import threading
 import urllib.error
 import urllib.request
@@ -167,18 +168,22 @@ class TaskError(ValueError):
     pass
 
 
-def build_command(settings: FreefallSettings, text: str, exe: Path | None = None) -> list[str]:
+def build_command(
+    settings: FreefallSettings, text: str, exe: Path | None = None, *,
+    mode: str | None = None, app: str | None = None, seconds: int | None = None,
+) -> list[str]:
     """argv for freefall-windows.exe. `--yes` only once the disclosure was accepted;
-    `drive` does not exist here (the Windows client refuses it)."""
+    `drive` does not exist here (the Windows client refuses it). mode/app/seconds override the settings."""
     text = (text or "").strip()
     if not text:
         raise TaskError("scrivi cosa deve fare Freefall")
     if not settings.disclosureAccepted:
         raise TaskError("accetta prima l'avviso su cosa viene inviato al gateway")
-    argv = [str(exe or Path(settings.installDir) / CLIENT_EXE), "--mode", settings.mode, "--text", text,
-            "--seconds", str(settings.maxSeconds), "--yes"]
-    if settings.app:
-        argv += ["--private", settings.app]
+    app = settings.app if app is None else app
+    argv = [str(exe or Path(settings.installDir) / CLIENT_EXE), "--mode", mode or settings.mode, "--text", text,
+            "--seconds", str(seconds or settings.maxSeconds), "--yes"]
+    if app:
+        argv += ["--private", app]
     return argv
 
 
@@ -272,6 +277,13 @@ def mcp_server_config(settings: FreefallSettings) -> ServerConfig:
         enabled=True, command=str(Path(settings.installDir) / BRAIN_PYTHON),
         args=["-I", "-m", "freefall", "mcp"], env=env, concurrency="exclusive",
     )
+
+
+def run_server_config() -> ServerConfig:
+    """The `freefall-run` server (freefall_mcp.py): this same executable, `freefall-mcp` subcommand.
+    No secret in its env: it reads the credential store itself, at call time."""
+    args = ["freefall-mcp"] if getattr(sys, "frozen", False) else ["-m", "mcp_hub", "freefall-mcp"]
+    return ServerConfig(enabled=True, command=sys.executable, args=args, concurrency="exclusive")
 
 
 # --------------------------------------------------------------------------

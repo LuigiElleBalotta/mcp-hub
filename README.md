@@ -440,7 +440,7 @@ preview, `freefall-windows.exe`).
 4. Tick the acknowledgement, press *Salva impostazioni*, type a task and press *Avvia* (the first
    runs should stay in `dry-run`).
 5. To let Claude Code use it: tick *Esponi Freefall a Claude Code*, then press *Sync clients* in the
-   *Server* tab (or `mcp-hub apply --client claude --only freefall`) and restart Claude Code.
+   *Server* tab (or `mcp-hub apply --client claude --only freefall,freefall-run`) and restart Claude Code.
 
 - **Gateway and key.** The gateway URL (https, or http on localhost) and the models for the
   *planner* (acts) and the *decider* (quick judgments, e.g. a cheap model) come from the gateway's
@@ -457,11 +457,20 @@ preview, `freefall-windows.exe`).
   modifiers (Ctrl+N...). An optional app name runs it in Freefall's private mode (that app only).
   While a task runs the screen is shared (yellow border) and Esc twice stops it; *Ferma* and closing
   mcp-hub stop it too. The first run needs a one-time acknowledgement of what is sent to the gateway.
-- **Use from Claude Code.** The *Esponi Freefall a Claude Code* option registers Freefall's own MCP
-  server (`python -I -m freefall mcp`, from Freefall's bundled Python) as the regular hub server
-  `freefall`, with the key as a `${secret:freefall/OPENAI_COMPATIBLE_API_KEY}` reference. Press
-  *Sync clients* to write it into Claude Code (`.claude`, `.claude-work`). Experimental: the tool list
-  is verified on Windows, not every tool end to end.
+- **Use from Claude Code.** The *Esponi Freefall a Claude Code* option registers **two** hub servers
+  (press *Sync clients* to write them into Claude Code: `.claude`, `.claude-work`; unticking removes both):
+  - `freefall`: Freefall's own MCP server (`python -I -m freefall mcp`, from Freefall's bundled Python,
+    key as a `${secret:freefall/OPENAI_COMPATIBLE_API_KEY}` reference). On Windows it has no Freefall
+    app attached, so it only offers **`dry-run`** (observe and plan, never acts): `background` and
+    `guide` fail with "mode unavailable on this client".
+  - `freefall-run`: mcp-hub's own wrapper (`mcp-hub freefall-mcp`, stdio) with one tool,
+    `freefall_run(app, text, seconds?, mode?)`. Each call starts one `freefall-windows.exe --mode
+    background --private APP --text ...` with the Freefall tab's settings, waits for it and returns
+    `ok`, `exit_code`, `timed_out` and the last output lines. It needs the app name (the Windows preview
+    acts on one app at a time, not on the whole PC), one task runs at a time, a stuck task is killed
+    after its time limit, and the key is read from the credential store at call time. It refuses to
+    run until the disclosure is accepted, Freefall is installed and a key is saved.
+  The first Freefall task can end with `exit_code` 0 and still be "unverified"; read `output`.
 - **Storage / API.** Settings (without the key) live under the `freefall` key of `config.json`;
   `GET/PUT /api/freefall`. Details in `.sdd/specs/freefall-tab/`.
 

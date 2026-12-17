@@ -14,7 +14,7 @@ from starlette.routing import Route
 from dataclasses import asdict
 
 from mcp_hub.config import (
-    BUILTIN_RIZZO, CONCURRENCY_MODES, CONFIG_PATH, FREEFALL_MCP_NAME, FREEFALL_SECRET_KEY, FREEFALL_SECRET_SERVER,
+    BUILTIN_RIZZO, CONCURRENCY_MODES, CONFIG_PATH, FREEFALL_MCP_NAME, FREEFALL_RUN_MCP_NAME, FREEFALL_SECRET_KEY, FREEFALL_SECRET_SERVER,
     ServerConfig, freefall_settings_from_dict, valid_group_name, rizzo_settings_from_dict, save_config,
 )
 from mcp_hub.filters import PREFIX_RE, is_glob, tool_visible
@@ -389,13 +389,17 @@ def management_routes(
                 return JSONResponse({"error": "save the API key before exposing Freefall to Claude Code"},
                                     status_code=400)
             server_config = freefall_setup.mcp_server_config(settings)
-            started = await manager.upsert(FREEFALL_MCP_NAME, server_config)
+            started = [await manager.upsert(FREEFALL_MCP_NAME, server_config),
+                       await manager.upsert(FREEFALL_RUN_MCP_NAME, freefall_setup.run_server_config())]
         elif manager.config.freefall.mcpRegistered:
-            await manager.remove(FREEFALL_MCP_NAME)
+            for name in (FREEFALL_MCP_NAME, FREEFALL_RUN_MCP_NAME):
+                if name in manager.config.servers:
+                    await manager.remove(name)
         manager.config.freefall = settings
         save_config(manager.config)
-        if started is not None and started.config.starts_with_hub:
-            await started.start()
+        for managed in started or []:
+            if managed is not None and managed.config.starts_with_hub:
+                await managed.start()
         _notify_change()
         return JSONResponse({"settings": asdict(settings)})
 

@@ -580,7 +580,7 @@ compatibile OpenAI come OmniRoute. Per ora solo Windows (usa la preview Windows 
 4. Spunta la conferma, premi *Salva impostazioni*, scrivi un task e premi *Avvia* (le prime prove
    conviene farle in `dry-run`).
 5. Per farlo usare a Claude Code: spunta *Esponi Freefall a Claude Code*, poi premi *Sync clients* nel
-   tab *Server* (oppure `mcp-hub apply --client claude --only freefall`) e riavvia Claude Code.
+   tab *Server* (oppure `mcp-hub apply --client claude --only freefall,freefall-run`) e riavvia Claude Code.
 
 - **Gateway e chiave.** URL del gateway (https, oppure http su localhost) e modelli per il *planner*
   (agisce) e il *decider* (giudizi rapidi, ad es. un modello economico) arrivano dal `/models` del
@@ -598,11 +598,22 @@ compatibile OpenAI come OmniRoute. Per ora solo Windows (usa la preview Windows 
   privata di Freefall (solo quell'app). Finche' il task gira lo schermo e' condiviso (bordo giallo) e
   Esc due volte lo ferma; lo fermano anche *Ferma* e la chiusura di mcp-hub. La prima volta serve una
   conferma una tantum su cosa viene inviato al gateway.
-- **Usa da Claude Code.** L'opzione *Esponi Freefall a Claude Code* registra il server MCP di Freefall
-  (`python -I -m freefall mcp`, con il Python incluso in Freefall) come normale server dell'hub
-  `freefall`, con la chiave come riferimento `${secret:freefall/OPENAI_COMPATIBLE_API_KEY}`. Premi
-  *Sync clients* per scriverlo in Claude Code (`.claude`, `.claude-work`). Sperimentale: l'elenco dei
-  tool e' verificato su Windows, non ogni tool end to end.
+- **Usa da Claude Code.** L'opzione *Esponi Freefall a Claude Code* registra **due** server dell'hub
+  (premi *Sync clients* per scriverli in Claude Code: `.claude`, `.claude-work`; deselezionandola li
+  toglie entrambi):
+  - `freefall`: il server MCP di Freefall (`python -I -m freefall mcp`, con il Python incluso in
+    Freefall, chiave come riferimento `${secret:freefall/OPENAI_COMPATIBLE_API_KEY}`). Su Windows non ha
+    nessuna app Freefall collegata, quindi offre solo **`dry-run`** (osserva e pianifica, non agisce
+    mai): `background` e `guide` falliscono con "mode unavailable on this client".
+  - `freefall-run`: il wrapper di mcp-hub (`mcp-hub freefall-mcp`, stdio) con un solo tool,
+    `freefall_run(app, text, seconds?, mode?)`. Ogni chiamata avvia un
+    `freefall-windows.exe --mode background --private APP --text ...` con le impostazioni della tab
+    Freefall, lo aspetta e restituisce `ok`, `exit_code`, `timed_out` e le ultime righe di output. Serve
+    il nome dell'app (la preview Windows agisce su un'app alla volta, non su tutto il PC), gira un task
+    per volta, un task bloccato viene ucciso allo scadere del limite di tempo e la chiave viene letta
+    dal credential store al momento della chiamata. Si rifiuta finche' non hai accettato l'avviso,
+    Freefall non e' installato o manca la chiave.
+  Un task Freefall puo' chiudersi con `exit_code` 0 ed essere comunque "non verificato": leggi `output`.
 - **Archiviazione / API.** Le impostazioni (senza la chiave) stanno sotto la chiave `freefall` di
   `config.json`; `GET/PUT /api/freefall`. Dettagli in `.sdd/specs/freefall-tab/`.
 
