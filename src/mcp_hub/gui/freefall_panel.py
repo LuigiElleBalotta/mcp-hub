@@ -8,7 +8,7 @@ shown again, logged or sent through the hub API.
 """
 from __future__ import annotations
 
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from urllib.parse import urlparse
 
 from PySide6.QtCore import Qt, QThread, QTimer, Signal
@@ -35,11 +35,12 @@ _PHASE_COLOR = {
 class _CheckWorker(QThread):
     """Detection + gateway check off the GUI thread. The key is read here, used for the
     request and dropped; only the result crosses the signal."""
-    done = Signal(object, object)  # Detection, GatewayResult | None
+    done = Signal(object, object, object)  # Detection, GatewayResult | None, FreefallSettings | None
 
-    def __init__(self, settings: FreefallSettings, parent=None):
+    def __init__(self, settings: FreefallSettings, client=None, parent=None):
         super().__init__(parent)
         self._settings = settings
+        self._client = client
 
     def run(self) -> None:
         detection = fs.detect(self._settings)
@@ -47,7 +48,13 @@ class _CheckWorker(QThread):
         if detection.key_present:
             key = secrets.get_secret(FREEFALL_SECRET_SERVER, FREEFALL_SECRET_KEY)
             gateway = fs.check_gateway(self._settings.baseUrl, key)
-        self.done.emit(detection, gateway)
+        stored = None
+        if self._client is not None:
+            try:
+                stored = FreefallSettings(**self._client.freefall()["settings"])
+            except Exception:
+                stored = None  # hub unreachable or older: keep what the panel knows
+        self.done.emit(detection, gateway, stored)
 
 
 class _TaskWorker(QThread):
@@ -212,7 +219,7 @@ class FreefallPanel(QWidget):
         mcp_box = QGroupBox("Usa da Claude Code")
         mcp_layout = QVBoxLayout(mcp_box)
         self.mcp_check = QCheckBox("Esponi Freefall a Claude Code tramite mcp-hub (server MCP \"freefall\")")
-        self.mcp_check.clicked.connect(self._save)
+        self.mcp_check.clicked.connect(self._toggle_mcp)
         mcp_layout.addWidget(self.mcp_check)
         self.mcp_note = QLabel(
             "Registra il server MCP di Freefall nell'hub; poi premi \"Sync clients\" nel tab Server per "
@@ -257,8 +264,11 @@ class FreefallPanel(QWidget):
             f"Lo schermo (o solo l'app scelta), il testo e l'audio che servono vanno a {host} "
             "e ai provider che inoltra, finche' il task gira.")
 
-    def _form_settings(self) -> FreefallSettings:
-        """Validated settings from the form; raises ValueError with a readable message."""
+    def _form_settings(self, mcp: bool | None = None) -> FreefallSettings:
+        """Validated settings from the form; raises ValueError with a readable message.
+        `mcpRegistered` comes from what the hub has (or from the checkbox click that asks
+        for a change), never from the checkbox state alone: a stale checkbox must not
+        unregister the server when some other setting is saved."""
         return freefall_settings_from_dict({
             "baseUrl": self.url_edit.text(),
             "planner": self.planner_combo.currentText(),
@@ -268,7 +278,7 @@ class FreefallPanel(QWidget):
             "maxSeconds": self.seconds_spin.value(),
             "installDir": self._persisted.installDir,
             "disclosureAccepted": self.disclosure.isChecked(),
-            "mcpRegistered": self.mcp_check.isChecked(),
+            "mcpRegistered": self._persisted.mcpRegistered if mcp is None else mcp,
         })
 
     def _mode_changed(self, mode: str) -> None:
@@ -280,9 +290,13 @@ class FreefallPanel(QWidget):
         self._set_models(models, planner, decider)
 
     # ----------------------------------------------------------------- actions
-    def _save(self) -> bool:
+    def _toggle_mcp(self, checked: bool) -> None:
+        if not self._save(mcp=checked):
+            self.mcp_check.setChecked(self._persisted.mcpRegistered)
+
+    def _save(self, mcp: bool | None = None) -> bool:
         try:
-            settings = self._form_settings()
+            settings = self._form_settings(mcp)
             save_settings(self.client, settings)
         except (ValueError, RuntimeError, HubTooOldError) as exc:
             self.error_label.setText(str(exc))
@@ -318,12 +332,16 @@ class FreefallPanel(QWidget):
             settings = self._form_settings()
         except ValueError:
             settings = self._persisted
-        self._check_worker = _CheckWorker(settings, self)
+        self._check_worker = _CheckWorker(settings, self.client, self)
         self._check_worker.done.connect(self._on_checked)
         self._check_worker.start()
 
-    def _on_checked(self, detection, gateway) -> None:
+    def _on_checked(self, detection, gateway, stored=None) -> None:
         self._detection, self._gateway = detection, gateway
+        if stored is not None and stored.mcpRegistered != self._persisted.mcpRegistered:
+            # changed behind the panel's back (the API, another window): follow the hub
+            self._persisted = replace(self._persisted, mcpRegistered=stored.mcpRegistered)
+            self.mcp_check.setChecked(stored.mcpRegistered)
         if gateway is not None and gateway.key_ok:
             self._set_models(gateway.models, self.planner_combo.currentText(), self.decider_combo.currentText())
         self._render()
