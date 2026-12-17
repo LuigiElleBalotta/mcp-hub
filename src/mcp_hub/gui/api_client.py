@@ -127,6 +127,16 @@ class HubApiClient:
             raise RuntimeError(body.get("error", f"HTTP {resp.status_code}"))
         return _rizzo_json(resp)
 
+    def freefall(self) -> dict:
+        return _rizzo_json(self._client.get("/api/freefall"))
+
+    def set_freefall(self, settings: dict) -> dict:
+        resp = self._client.put("/api/freefall", json=settings)
+        if resp.status_code != 200:
+            body = _rizzo_json(resp)
+            raise RuntimeError(body.get("error", f"HTTP {resp.status_code}"))
+        return _rizzo_json(resp)
+
     def reload(self) -> dict:
         return self._client.post("/api/reload").json()
 

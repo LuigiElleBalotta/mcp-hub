@@ -1154,6 +1154,7 @@ class HubManager:
                 removed.append(name)
                 await self.remove(name)
         self.config.groups = new_config.groups  # a hand-edited config.json may have changed them too
+        self.config.freefall = new_config.freefall  # settings only: the hub runs nothing for them
         if new_config.rizzo != self.config.rizzo:
             updated.append(BUILTIN_RIZZO)
             managed = await self.apply_rizzo(new_config.rizzo)

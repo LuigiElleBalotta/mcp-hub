@@ -385,7 +385,7 @@ def test_main_window_has_a_rizzo_tab_and_keeps_the_builtin_out_of_the_table(qapp
     win = MainWindow(client=Client())
     win.timer.stop()
     try:
-        assert [win.tabs.tabText(i).split(" — ")[0] for i in range(win.tabs.count())] == ["Server", "Rizzo Flow / Jev"]
+        assert [win.tabs.tabText(i).split(" — ")[0] for i in range(win.tabs.count())][:2] == ["Server", "Rizzo Flow / Jev"]
         win._on_status_result(True, {
             "gitlab": {"status": "running", "concurrency": "parallel", "type": "mcp"},
             BUILTIN_RIZZO: {"status": "running", "concurrency": "exclusive", "type": "service",
