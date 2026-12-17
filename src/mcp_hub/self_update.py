@@ -184,17 +184,42 @@ function Wait-Hub([int]$seconds) {
     return $false
 }
 
+# The old GUI is a PyInstaller one-file exe: what it leaves in the environment (_PYI_*) points to its
+# own temp folder, which is gone once it exits. A one-file exe started with those variables looks for
+# its files there and dies within milliseconds ("Failed to load Python DLL"). Start both from a
+# clean environment.
+Get-ChildItem Env: | Where-Object { $_.Name -like "_PYI*" -or $_.Name -like "_MEI*" } | ForEach-Object {
+    Remove-Item -LiteralPath ("Env:" + $_.Name) -ErrorAction SilentlyContinue
+}
+$env:PYINSTALLER_RESET_ENVIRONMENT = "1"
+
 Show-Step 3 "Riavvio l'hub e controllo che risponda (fino a $HubWaitSeconds secondi)..."
 $hubUp = $false
+$hubFailure = ""
 for ($attempt = 1; ($attempt -le 2) -and (-not $hubUp); $attempt++) {
+    $hubOut = Join-Path (Split-Path -Parent $logPath) ("hub_start_$attempt.out.log")
+    $hubErr = Join-Path (Split-Path -Parent $logPath) ("hub_start_$attempt.err.log")
     try {
-        Start-Process -FilePath $TargetHubExe -ArgumentList "serve"
+        Start-Process -FilePath $TargetHubExe -ArgumentList "serve" -WindowStyle Hidden `
+            -RedirectStandardOutput $hubOut -RedirectStandardError $hubErr
         Log "started hub (attempt $attempt)"
     } catch {
         Log "FAILED to start hub: $_"
+        $hubFailure = "$_"
     }
     $hubUp = Wait-Hub $HubWaitSeconds
-    if (-not $hubUp) { Log "hub not listening on port $HubPort after attempt $attempt" }
+    if (-not $hubUp) {
+        Log "hub not listening on port $HubPort after attempt $attempt"
+        foreach ($f in @($hubErr, $hubOut)) {
+            if (Test-Path -LiteralPath $f) {
+                $tail = ((Get-Content -LiteralPath $f -Tail 12 -ErrorAction SilentlyContinue) | Where-Object { $_ -and $_.Trim() }) -join " | "
+                if ($tail) {
+                    Log "hub output ($(Split-Path $f -Leaf)): $tail"
+                    if (-not $hubFailure) { $hubFailure = $tail }
+                }
+            }
+        }
+    }
 }
 Log "hub listening: $hubUp"
 $ok = [bool]($replaced -and $hubUp)
@@ -232,6 +257,10 @@ if ($ok) {
         $problem = "Non sono riuscito a sostituire i file (un antivirus o un altro programma li tiene aperti). Ho riavviato la versione precedente. Chiudi tutto e riprova da 'Cerca aggiornamenti', oppure scarica gli exe dalla pagina Releases di mcp-hub."
     } else {
         $problem = "L'hub non risponde sulla porta $HubPort. Apri un terminale ed esegui: `"$TargetHubExe`" serve  e leggi l'errore."
+        if ($hubFailure) {
+            if ($hubFailure.Length -gt 240) { $hubFailure = $hubFailure.Substring(0, 240) + "..." }
+            $problem = "$problem Errore dell'hub: $hubFailure"
+        }
     }
     Show-Step 5 "Aggiornamento NON riuscito."
     Log "FAILED: $problem"
@@ -409,16 +438,58 @@ def fresh_staging_dir(root: Path, version: str) -> Path:
     return work
 
 
-def launch_detached(args: list[str], flags: int | None = None) -> subprocess.Popen:
+HUB_LOG_NAME = "hub.log"
+HUB_LOG_MAX_BYTES = 1_000_000
+
+
+def hub_log_path() -> Path:
+    from mcp_hub.paths import data_dir
+    return data_dir() / HUB_LOG_NAME
+
+
+def clean_child_env(base: dict[str, str] | None = None) -> dict[str, str]:
+    """Environment for a child that is itself a PyInstaller one-file exe. What a one-file parent leaves
+    in the environment (`_PYI_*`) points to ITS temp folder; a one-file child that inherits it looks
+    for its files there and dies at once when that folder is gone (after an update, or when the parent
+    exits). PYINSTALLER_RESET_ENVIRONMENT tells the child to start from scratch."""
+    env = dict(os.environ if base is None else base)
+    for name in [n for n in env if n.upper().startswith(("_PYI", "_MEI"))]:
+        env.pop(name, None)
+    env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
+    return env
+
+
+def launch_detached(
+    args: list[str], flags: int | None = None, env: dict[str, str] | None = None, log_path: Path | None = None,
+) -> subprocess.Popen:
     """Starts `args` independent of this process's console/job, so it keeps
     running (or, for the update helper, keeps waiting) after this process
     exits. Shared by `apply_update`'s helper launch and the GUI's first-run
     wizard, which needs to start the hub the same detached way after
     writing a fresh config.json."""
-    if sys.platform == "win32":
-        return subprocess.Popen(args, creationflags=_DETACHED_FLAGS if flags is None else flags, close_fds=True)
-    return subprocess.Popen(args, start_new_session=True, close_fds=True,
-                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    out = subprocess.DEVNULL
+    if log_path is not None:
+        # The child's output goes to a file: a hub that dies at start leaves its error here instead of
+        # in a console that closes at once. The file is emptied when it grows, so it never grows without end.
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            if log_path.exists() and log_path.stat().st_size > HUB_LOG_MAX_BYTES:
+                log_path.write_bytes(b"")
+        except OSError:
+            pass
+        out = open(log_path, "ab")
+        out.write(f"\n--- {time.strftime('%Y-%m-%d %H:%M:%S')} start: {' '.join(args)}\n".encode("utf-8", "replace"))
+        out.flush()
+    err = subprocess.STDOUT if log_path is not None else subprocess.DEVNULL
+    try:
+        if sys.platform == "win32":
+            return subprocess.Popen(args, creationflags=_DETACHED_FLAGS if flags is None else flags, close_fds=True,
+                                    env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=err)
+        return subprocess.Popen(args, start_new_session=True, close_fds=True, env=env,
+                                stdin=subprocess.DEVNULL, stdout=out, stderr=err)
+    finally:
+        if log_path is not None:
+            out.close()  # the child keeps its own handle
 
 
 def apply_update(

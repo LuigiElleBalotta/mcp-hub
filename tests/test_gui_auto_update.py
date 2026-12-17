@@ -223,3 +223,16 @@ def test_no_update_result_means_no_message(window, monkeypatch):
     window.update_status.setText("")
     window._report_last_update()
     assert warned == [] and window.update_status.text() == ""
+
+
+def test_banner_says_where_to_look_when_the_hub_does_not_come_up(window, monkeypatch):
+    import time as _time
+    now = 1000.0
+    monkeypatch.setattr(_time, "monotonic", lambda: now)
+    window._first_hub_launch = now - 5
+    assert "guarda l'errore" not in window._hub_banner_text()
+    window._first_hub_launch = now - 20
+    text = window._hub_banner_text()
+    assert "hub.log" in text and "mcp-hub.exe serve" in text
+    window._hub_launch_error = "access denied"
+    assert "access denied" in window._hub_banner_text()
