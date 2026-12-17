@@ -77,3 +77,20 @@ async def test_register_then_unregister_mcp_server(manager, monkeypatch):
 
         assert (await client.put("/api/freefall", json={"mcpRegistered": False})).status_code == 200
         assert "freefall" not in manager.config.servers
+
+
+@pytest.mark.asyncio
+async def test_registering_adds_the_run_wrapper_too_and_unregistering_removes_both(manager, monkeypatch):
+    monkeypatch.setattr(secrets, "available", lambda: True)
+    monkeypatch.setattr(secrets, "get_secret", lambda server, key: "sk-test")
+
+    async def fake_start(self):
+        pass
+    monkeypatch.setattr("mcp_hub.manager.ManagedServer.start", fake_start)
+    async with await _client(manager) as client:
+        assert (await client.put("/api/freefall", json={"mcpRegistered": True})).status_code == 200
+        run = manager.config.servers["freefall-run"]
+        assert run.args[-1] == "freefall-mcp" and not run.env, "no secret in the wrapper's env"
+        assert "freefall" in manager.config.servers
+        assert (await client.put("/api/freefall", json={"mcpRegistered": False})).status_code == 200
+        assert "freefall" not in manager.config.servers and "freefall-run" not in manager.config.servers

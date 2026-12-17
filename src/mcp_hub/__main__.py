@@ -82,6 +82,12 @@ def cmd_serve(args: argparse.Namespace) -> None:
     asyncio.run(serve_with_managed_shutdown(manager, server, shutdown_event))
 
 
+def cmd_freefall_mcp(args: argparse.Namespace) -> None:
+    from mcp_hub.freefall_mcp import main as run
+
+    run()
+
+
 def cmd_import(args: argparse.Namespace) -> None:
     config = load_config()
     imported = import_servers(Path(args.from_path), config, project_scope=args.project)
@@ -255,6 +261,8 @@ def main() -> None:
     parser.add_argument("--version", action="version", version=f"mcp-hub {mcp_hub.__version__}")
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("serve").set_defaults(func=cmd_serve)
+    sub.add_parser("freefall-mcp", help="stdio MCP server that runs Freefall tasks (used by the hub)").set_defaults(
+        func=cmd_freefall_mcp)
 
     import_parser = sub.add_parser("import")
     import_parser.add_argument("--from", dest="from_path", required=True)

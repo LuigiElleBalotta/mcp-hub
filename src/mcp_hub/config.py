@@ -261,6 +261,7 @@ FREEFALL_SECRET_KEY = "OPENAI_COMPATIBLE_API_KEY"
 FREEFALL_MODES = ("dry-run", "background", "guide")
 FREEFALL_DEFAULT_BASE_URL = "https://ai.emptyspacesband.it/v1"
 FREEFALL_MCP_NAME = "freefall"
+FREEFALL_RUN_MCP_NAME = "freefall-run"
 
 
 @dataclass

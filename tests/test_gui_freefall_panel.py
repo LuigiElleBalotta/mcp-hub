@@ -198,3 +198,42 @@ def test_tab_is_in_the_main_window(app, monkeypatch):
     finally:
         win.freefall_panel.shutdown()
         win.close()
+
+
+# ------------------------------------------------ the MCP checkbox must not unregister by accident
+
+def test_saving_other_settings_keeps_the_mcp_registration_the_hub_has(app, monkeypatch):
+    """Found live: the hub had `freefall` registered (set through the API), the open panel still
+    showed the checkbox off, and "Salva impostazioni" sent mcpRegistered=false: the server vanished."""
+    client = FakeClient()
+    p = make_panel(app, monkeypatch, client=client)
+    monkeypatch.setattr(p, "refresh", lambda: None)
+    p._on_checked(ready_detection(), fs.GatewayResult(reachable=True, key_ok=True, models=list(fs.WANTED_MODELS)),
+                  FreefallSettings(mcpRegistered=True))          # the hub says: registered
+    assert p.mcp_check.isChecked()                                # the panel follows
+    p.mcp_check.setChecked(False)                                 # even a stale widget state...
+    p.mode_combo.setCurrentText("guide")
+    assert p._save()
+    assert client.calls[-1]["mcpRegistered"] is True             # ...does not unregister
+    assert client.calls[-1]["mode"] == "guide"
+
+
+def test_only_the_checkbox_click_changes_the_registration(app, monkeypatch):
+    client = FakeClient()
+    p = make_panel(app, monkeypatch, client=client)
+    monkeypatch.setattr(p, "refresh", lambda: None)
+    p.mcp_check.click()
+    assert client.calls[-1]["mcpRegistered"] is True
+    p.mcp_check.click()
+    assert client.calls[-1]["mcpRegistered"] is False
+
+
+def test_a_refused_registration_unticks_the_box(app, monkeypatch):
+    class Refusing(FakeClient):
+        def set_freefall(self, data):
+            raise RuntimeError("save the API key before exposing Freefall to Claude Code")
+
+    p = make_panel(app, monkeypatch, client=Refusing())
+    monkeypatch.setattr(p, "refresh", lambda: None)
+    p.mcp_check.click()
+    assert not p.mcp_check.isChecked() and "API key" in p.error_label.text()
