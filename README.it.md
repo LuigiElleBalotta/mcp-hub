@@ -618,6 +618,8 @@ compatibile OpenAI come OmniRoute. Per ora solo Windows (usa la preview Windows 
     dal credential store al momento della chiamata. Si rifiuta finche' non hai accettato l'avviso,
     Freefall non e' installato o manca la chiave.
   Un task Freefall puo' chiudersi con `exit_code` 0 ed essere comunque "non verificato": leggi `output`.
+  Un hub che aveva gia' l'opzione attiva prima che esistesse `freefall-run` lo aggiunge da solo al
+  prossimo avvio (serve comunque un *Sync clients* una volta, poi riavvia Claude Code).
 - **Archiviazione / API.** Le impostazioni (senza la chiave) stanno sotto la chiave `freefall` di
   `config.json`; `GET/PUT /api/freefall`. Dettagli in `.sdd/specs/freefall-tab/`.
 

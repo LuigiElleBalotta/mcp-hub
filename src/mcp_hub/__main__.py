@@ -91,6 +91,10 @@ def wait_for_port(host: str, port: int, seconds: float = 30.0, interval: float =
 def cmd_serve(args: argparse.Namespace) -> None:
     print(f"mcp-hub v{mcp_hub.__version__}", flush=True)
     config = load_config()
+    from mcp_hub import freefall_setup
+    if freefall_setup.ensure_run_server(config):
+        from mcp_hub.config import save_config
+        save_config(config)
     wait_for_port(config.hub.host, config.hub.port)
     localhost_names = {"127.0.0.1", "localhost"}
     if config.hub.host not in localhost_names and not config.hub.authToken:
