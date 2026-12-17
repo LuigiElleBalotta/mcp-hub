@@ -421,6 +421,36 @@ usual `/api/servers/rizzo-flow/...` routes; settings use `GET/PUT /api/rizzo`.
 A `rizzo-flow` service added by hand with 1.0.6 is adopted into the settings
 (its folder and port) when `config.json` is loaded.
 
+### Freefall (built-in tab)
+
+The **Freefall** tab (next to *Rizzo Flow / Jev*) configures and launches
+[Freefall](https://github.com/walidboulanouar/freefall), the voice and screen agent, through an
+OpenAI-compatible gateway such as OmniRoute. Windows only for now (it drives the Freefall Windows
+preview, `freefall-windows.exe`).
+
+- **Gateway and key.** The gateway URL (https, or http on localhost) and the models for the
+  *planner* (acts) and the *decider* (quick judgments, e.g. a cheap model) come from the gateway's
+  `/models`. One-click presets: *Economico* (haiku/haiku), *Standard* (sonnet/haiku, default),
+  *Potente* (opus/haiku). The API key is saved only in the operating system's credential store
+  (`secrets.py`, server `freefall`): it is never written to `config.json`, never returned by the API,
+  never put on a command line, and removed from the task log. Without a credential store the tab
+  refuses to save it.
+- **Run.** Type a task and press *Avvia*. The hub passes provider, decider, gateway and key to
+  one `freefall-windows.exe` process through its **environment** (`FREEFALL_PROVIDER`,
+  `FREEFALL_DECIDER`, `FREEFALL_OPENAI_COMPATIBLE_BASE_URL`, `OPENAI_COMPATIBLE_API_KEY`), so no
+  Freefall config file is touched. Modes: `dry-run` (default), `background`, `guide`; `drive` is not
+  offered because the Windows client refuses it, and `background` cannot press shortcuts with
+  modifiers (Ctrl+N...). An optional app name runs it in Freefall's private mode (that app only).
+  While a task runs the screen is shared (yellow border) and Esc twice stops it; *Ferma* and closing
+  mcp-hub stop it too. The first run needs a one-time acknowledgement of what is sent to the gateway.
+- **Use from Claude Code.** The *Esponi Freefall a Claude Code* option registers Freefall's own MCP
+  server (`python -I -m freefall mcp`, from Freefall's bundled Python) as the regular hub server
+  `freefall`, with the key as a `${secret:freefall/OPENAI_COMPATIBLE_API_KEY}` reference. Press
+  *Sync clients* to write it into Claude Code (`.claude`, `.claude-work`). Experimental: the tool list
+  is verified on Windows, not every tool end to end.
+- **Storage / API.** Settings (without the key) live under the `freefall` key of `config.json`;
+  `GET/PUT /api/freefall`. Details in `.sdd/specs/freefall-tab/`.
+
 ### Services (non-MCP processes the hub starts and stops)
 
 A server entry with `"type": "service"` is a plain long-running process —

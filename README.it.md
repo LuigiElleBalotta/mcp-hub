@@ -560,6 +560,37 @@ definiti sia a livello user (verso l'hub) sia a livello progetto (comando
 locale diretto) per un singolo progetto — quel progetto continuava a
 ignorare l'hub.
 
+### Freefall (tab integrata)
+
+La tab **Freefall** (accanto a *Rizzo Flow / Jev*) configura e avvia
+[Freefall](https://github.com/walidboulanouar/freefall), l'agente a voce e schermo, tramite un gateway
+compatibile OpenAI come OmniRoute. Per ora solo Windows (usa la preview Windows di Freefall,
+`freefall-windows.exe`).
+
+- **Gateway e chiave.** URL del gateway (https, oppure http su localhost) e modelli per il *planner*
+  (agisce) e il *decider* (giudizi rapidi, ad es. un modello economico) arrivano dal `/models` del
+  gateway. Preset con un clic: *Economico* (haiku/haiku), *Standard* (sonnet/haiku, predefinito),
+  *Potente* (opus/haiku). La chiave API e' salvata solo nel credential store del sistema operativo
+  (`secrets.py`, server `freefall`): non finisce mai in `config.json`, non viene mai restituita
+  dall'API, non va su nessuna riga di comando e viene tolta dal log del task. Senza credential store la
+  tab si rifiuta di salvarla.
+- **Avvio.** Scrivi un task e premi *Avvia*. L'hub passa provider, decider, gateway e chiave a un
+  processo `freefall-windows.exe` tramite **variabili d'ambiente** (`FREEFALL_PROVIDER`,
+  `FREEFALL_DECIDER`, `FREEFALL_OPENAI_COMPATIBLE_BASE_URL`, `OPENAI_COMPATIBLE_API_KEY`), quindi nessun
+  file di configurazione di Freefall viene toccato. Modalita': `dry-run` (predefinita), `background`,
+  `guide`; `drive` non e' offerta perche' il client Windows la rifiuta, e in `background` non si
+  possono premere scorciatoie con modificatori (Ctrl+N...). Un nome di app opzionale usa la modalita'
+  privata di Freefall (solo quell'app). Finche' il task gira lo schermo e' condiviso (bordo giallo) e
+  Esc due volte lo ferma; lo fermano anche *Ferma* e la chiusura di mcp-hub. La prima volta serve una
+  conferma una tantum su cosa viene inviato al gateway.
+- **Usa da Claude Code.** L'opzione *Esponi Freefall a Claude Code* registra il server MCP di Freefall
+  (`python -I -m freefall mcp`, con il Python incluso in Freefall) come normale server dell'hub
+  `freefall`, con la chiave come riferimento `${secret:freefall/OPENAI_COMPATIBLE_API_KEY}`. Premi
+  *Sync clients* per scriverlo in Claude Code (`.claude`, `.claude-work`). Sperimentale: l'elenco dei
+  tool e' verificato su Windows, non ogni tool end to end.
+- **Archiviazione / API.** Le impostazioni (senza la chiave) stanno sotto la chiave `freefall` di
+  `config.json`; `GET/PUT /api/freefall`. Dettagli in `.sdd/specs/freefall-tab/`.
+
 ### 1. Trova le voci che oscurano
 
 `.claude.json` contiene anche molto stato non correlato (cronologia,

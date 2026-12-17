@@ -253,6 +253,60 @@ def rizzo_settings_from_dict(data: dict) -> RizzoSettings:
     return settings
 
 
+# Settings of the "Freefall" tab (the hub never runs Freefall itself: a task is a
+# one-shot process owned by the GUI). The API key is NOT a field: it lives in
+# the credential store (secrets.py, server FREEFALL_SECRET_SERVER).
+FREEFALL_SECRET_SERVER = "freefall"
+FREEFALL_SECRET_KEY = "OPENAI_COMPATIBLE_API_KEY"
+FREEFALL_MODES = ("dry-run", "background", "guide")
+FREEFALL_DEFAULT_BASE_URL = "https://ai.emptyspacesband.it/v1"
+FREEFALL_MCP_NAME = "freefall"
+
+
+@dataclass
+class FreefallSettings:
+    baseUrl: str = FREEFALL_DEFAULT_BASE_URL
+    planner: str = "cc/claude-sonnet-5-5"
+    decider: str = "cc/claude-haiku-5-5"
+    mode: str = "dry-run"
+    app: str = ""
+    maxSeconds: int = 120
+    installDir: str = r"C:\Program Files\Freefall"
+    disclosureAccepted: bool = False
+    mcpRegistered: bool = False
+
+
+def freefall_settings_from_dict(data: dict) -> FreefallSettings:
+    """Validates user/API input; raises ValueError with a readable message."""
+    known = set(FreefallSettings.__dataclass_fields__)
+    unknown = set(data) - known
+    if unknown:
+        raise ValueError(f"unknown settings: {', '.join(sorted(unknown))}")
+    s = FreefallSettings(**data)
+    for name in ("baseUrl", "planner", "decider", "app", "installDir"):
+        if not isinstance(getattr(s, name), str):
+            raise ValueError(f"{name} must be a string")
+    s.baseUrl = s.baseUrl.strip().rstrip("/")
+    s.planner, s.decider, s.app = s.planner.strip(), s.decider.strip(), s.app.strip()
+    from urllib.parse import urlparse
+    url = urlparse(s.baseUrl)
+    loopback = (url.hostname or "") in ("127.0.0.1", "localhost", "::1")
+    if url.scheme not in ("http", "https") or not url.hostname or (url.scheme == "http" and not loopback):
+        raise ValueError("baseUrl must be https:// (http:// only for localhost)")
+    if not s.planner or not s.decider:
+        raise ValueError("planner and decider must not be empty")
+    if any(c.isspace() for m in (s.planner, s.decider) for c in m):
+        raise ValueError("model ids cannot contain spaces")
+    if s.mode not in FREEFALL_MODES:
+        raise ValueError(f"mode must be one of {', '.join(FREEFALL_MODES)}")
+    if not isinstance(s.maxSeconds, int) or isinstance(s.maxSeconds, bool) or not 10 <= s.maxSeconds <= 3600:
+        raise ValueError("maxSeconds must be an integer between 10 and 3600")
+    for name in ("disclosureAccepted", "mcpRegistered"):
+        if not isinstance(getattr(s, name), bool):
+            raise ValueError(f"{name} must be a boolean")
+    return s
+
+
 GROUP_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._ -]{0,39}")
 
 
@@ -265,6 +319,7 @@ class Config:
     hub: HubConfig
     servers: dict[str, ServerConfig]
     rizzo: RizzoSettings = field(default_factory=RizzoSettings)
+    freefall: FreefallSettings = field(default_factory=FreefallSettings)
     # Named sets of servers ("Lavoro", "Progetto X"): filter and start/stop together in the
     # GUI, and `apply --group` writes only that set into a client. A group is not an endpoint:
     # there is no aggregated MCP server behind it. Omitted from config.json while empty.
@@ -284,6 +339,8 @@ def load_config(path: Path | None = None) -> Config:
     servers = {name: ServerConfig(**sc) for name, sc in raw.get("servers", {}).items()}
     known = set(RizzoSettings.__dataclass_fields__)
     rizzo = RizzoSettings(**{k: v for k, v in raw.get("rizzo", {}).items() if k in known})
+    ff_known = set(FreefallSettings.__dataclass_fields__)
+    freefall = FreefallSettings(**{k: v for k, v in raw.get("freefall", {}).items() if k in ff_known})
     # 1.0.6 let you add Rizzo by hand as a generic service named "rizzo-flow":
     # adopt it into the built-in settings (its folder/port) instead of keeping
     # a second entry that would clash with the reserved name.
@@ -298,7 +355,7 @@ def load_config(path: Path | None = None) -> Config:
     for name, members in (raw.get("groups") or {}).items():
         if valid_group_name(name) and isinstance(members, list):
             groups[name] = [m for m in members if isinstance(m, str)]
-    return Config(hub=hub, servers=servers, rizzo=rizzo, groups=groups)
+    return Config(hub=hub, servers=servers, rizzo=rizzo, freefall=freefall, groups=groups)
 
 
 BACKUP_DIR_NAME = "backups"
@@ -356,6 +413,8 @@ def save_config(config: Config, path: Path | None = None) -> None:
     # Only written once configured; older hubs ignore unknown top-level keys.
     if config.rizzo != RizzoSettings():
         payload["rizzo"] = asdict(config.rizzo)
+    if config.freefall != FreefallSettings():
+        payload["freefall"] = asdict(config.freefall)
     if config.groups:
         payload["groups"] = {name: list(members) for name, members in config.groups.items()}
     tmp_path = path.with_suffix(".json.tmp")

@@ -13,7 +13,10 @@ from starlette.routing import Route
 
 from dataclasses import asdict
 
-from mcp_hub.config import BUILTIN_RIZZO, CONCURRENCY_MODES, CONFIG_PATH, ServerConfig, valid_group_name, rizzo_settings_from_dict, save_config
+from mcp_hub.config import (
+    BUILTIN_RIZZO, CONCURRENCY_MODES, CONFIG_PATH, FREEFALL_MCP_NAME, FREEFALL_SECRET_KEY, FREEFALL_SECRET_SERVER,
+    ServerConfig, freefall_settings_from_dict, valid_group_name, rizzo_settings_from_dict, save_config,
+)
 from mcp_hub.filters import PREFIX_RE, is_glob, tool_visible
 from mcp_hub.manager import HubManager
 
@@ -367,6 +370,35 @@ def management_routes(
             await managed.start()
         return JSONResponse(_rizzo_state())
 
+    async def get_freefall(request: Request) -> JSONResponse:
+        # Settings only. The API key lives in the credential store and never crosses this API.
+        return JSONResponse({"settings": asdict(manager.config.freefall)})
+
+    async def put_freefall(request: Request) -> JSONResponse:
+        # The Freefall tab's settings. When `mcpRegistered` is set, the hub also hosts
+        # Freefall's own MCP server as the regular server "freefall" (so Claude Code
+        # reaches it through the hub); clearing it removes that server again.
+        from mcp_hub import freefall_setup, secrets
+        try:
+            settings = freefall_settings_from_dict(await request.json())
+        except (ValueError, TypeError) as exc:
+            return JSONResponse({"error": f"invalid freefall settings: {exc}"}, status_code=400)
+        started = None
+        if settings.mcpRegistered:
+            if not secrets.available() or not secrets.get_secret(FREEFALL_SECRET_SERVER, FREEFALL_SECRET_KEY):
+                return JSONResponse({"error": "save the API key before exposing Freefall to Claude Code"},
+                                    status_code=400)
+            server_config = freefall_setup.mcp_server_config(settings)
+            started = await manager.upsert(FREEFALL_MCP_NAME, server_config)
+        elif manager.config.freefall.mcpRegistered:
+            await manager.remove(FREEFALL_MCP_NAME)
+        manager.config.freefall = settings
+        save_config(manager.config)
+        if started is not None and started.config.starts_with_hub:
+            await started.start()
+        _notify_change()
+        return JSONResponse({"settings": asdict(settings)})
+
     async def upsert(request: Request) -> JSONResponse:
         name = request.path_params["name"]
         if name == BUILTIN_RIZZO:
@@ -449,6 +481,8 @@ def management_routes(
         Route("/api/settings", update_settings, methods=["PUT"]),
         Route("/api/rizzo", get_rizzo, methods=["GET"]),
         Route("/api/rizzo", put_rizzo, methods=["PUT"]),
+        Route("/api/freefall", get_freefall, methods=["GET"]),
+        Route("/api/freefall", put_freefall, methods=["PUT"]),
         Route("/api/pid", pid, methods=["GET"]),
         Route("/api/shutdown", shutdown, methods=["POST"]),
         Route("/api/drain", drain, methods=["POST"]),

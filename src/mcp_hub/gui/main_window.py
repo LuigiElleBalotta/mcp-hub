@@ -335,6 +335,16 @@ class MainWindow(QMainWindow):
         self.tabs.currentChanged.connect(
             lambda i: self.rizzo_panel.refresh_detection() if i == 1 else None)
 
+        from mcp_hub.gui.freefall_panel import FreefallPanel
+        self.freefall_panel = FreefallPanel(self.client)
+        self.tabs.addTab(self.freefall_panel, self.freefall_panel.tab_title())
+        self.freefall_panel.state_changed.connect(lambda text: self.tabs.setTabText(2, text))
+        self.tabs.currentChanged.connect(lambda i: self.freefall_panel.refresh() if i == 2 else None)
+        # A real quit must never leave a Freefall task sharing the screen behind.
+        from PySide6.QtWidgets import QApplication
+        if QApplication.instance() is not None:
+            QApplication.instance().aboutToQuit.connect(self.freefall_panel.shutdown)
+
         self._init_tray()
         self._reload_groups()
 
